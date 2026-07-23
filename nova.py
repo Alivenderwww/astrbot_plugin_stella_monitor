@@ -270,8 +270,8 @@ class NovaEntry:
     def __init__(self, name, md5, gen_id, gen_token):
         self.name = name
         self.md5 = md5
-        self.gen_id = gen_id        # field3：代 id（varint，非字节大小）
-        self.gen_token = gen_token  # field4：代/版本令牌（32hex，同补丁共享）
+        self.gen_id = gen_id        # field3：资源修订号（该条最后更新于哪个修订；全表最大=当前修订）
+        self.gen_token = gen_token  # field4：代/版本令牌（32hex，同修订共享）
         m = _VARIANT.match(name)
         if m:
             self.patch = int(m.group(1))   # 补丁号
@@ -288,6 +288,12 @@ class NovaManifest:
 
     def __init__(self, entries=None):
         self.entries = entries or {}   # name -> NovaEntry
+
+    def res_revision(self):
+        """当前资源修订号 = 全表最大 gen_id。即游戏内显示的 <客户端版本>.<此值> 的末段
+        （实证：游戏显示 1.13.0.126 时，win.html 的最大 gen_id 恰为 126，且 126 的条目正是该次热更内容）。"""
+        revs = [e.gen_id for e in self.entries.values() if e.gen_id]
+        return max(revs) if revs else 0
 
     def fingerprint(self):
         """对 (name,md5) 排序求哈希，作为整份清单的轻量指纹。"""
@@ -394,11 +400,15 @@ def diff_manifests(old, new):
         'base_added': base_added,           # 无前缀的真·新增基础包
         'base_changed': base_changed,       # 无前缀基础包内容变更
         'changed_count': len(added) + len(changed) + len(removed),
+        'res_rev': (old.res_revision(), new.res_revision()),   # 资源修订号 旧→新（= 游戏内 x.y.z.<此值>）
     }
 
 
 def format_diff(d, title, top=30):
     L = ['=' * 64, title, '=' * 64]
+    orev, nrev = d.get('res_rev', (0, 0))
+    if orev != nrev:
+        L.append('资源修订号：%s → %s（= 游戏内版本末段 .%s）' % (orev, nrev, nrev))
     L.append('清单变更 %d 项（新增 %d / 变更 %d / 移除 %d）'
              % (d['changed_count'], len(d['added']), len(d['changed']), len(d['removed'])))
     if d['patches']:

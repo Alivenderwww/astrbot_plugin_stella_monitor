@@ -50,7 +50,7 @@ def fetch_news(region, size):
     return ((data.get("data") or {}).get("rows") or [])
 
 
-@register("astrbot_plugin_stella_monitor", "Alivender", "星塔旅人各区服更新监控（含 Nova 远端热更预更新侦测）", "0.4.0")
+@register("astrbot_plugin_stella_monitor", "Alivender", "星塔旅人各区服更新监控（含 Nova 远端热更预更新侦测）", "0.5.0")
 class StellaMonitor(Star):
     def __init__(self, context: Context, config: dict | None = None):
         super().__init__(context)
@@ -116,7 +116,12 @@ class StellaMonitor(Star):
     @filter.command("stella_status")
     async def stella_status(self, event: AstrMessageEvent):
         bound = "是" if self._origin(event) in self.state["bound_umos"] else "否"
-        versions = ["%s=%s" % (REGION_NAMES.get(r, r), self.state["launcher"].get(r, "未记录")) for r in self.regions]
+
+        def _ver(r):
+            cv = self.state["launcher"].get(r, "未记录")
+            rev = (self.state.get("nova_rev") or {}).get(r)
+            return ("%s.%s" % (cv, rev)) if (rev and cv != "未记录") else cv
+        versions = ["%s=%s" % (REGION_NAMES.get(r, r), _ver(r)) for r in self.regions]
         nova_regions = [REGION_NAMES.get(r, r) for r in self.regions
                         if nova.REGION_NOVA.get(r) and (self.state.get("nova_etag") or {}).get(r)]
         nova_line = ("\n远端热更基线：%s" % "、".join(nova_regions)) if nova_regions else ""
@@ -218,7 +223,7 @@ class StellaMonitor(Star):
           - 定时循环推送成功才 _commit → 发送失败不丢通知，下轮累积重试。
         """
         changes = []
-        pending = {"launcher": {}, "news": {}, "nova_etag": {}, "nova_snap": {}}
+        pending = {"launcher": {}, "news": {}, "nova_etag": {}, "nova_snap": {}, "nova_rev": {}}
         # 空状态代表首次检查。首次只记录当前状态，不把历史内容当成新更新。
         has_baseline = bool(self.state.get("launcher") or self.state.get("news"))
         for region in self.regions:
@@ -270,10 +275,13 @@ class StellaMonitor(Star):
                                 d = nova.diff_manifests(nova.parse_manifest(snap.read_bytes()), new_mani)
                                 summary = nova.summarize(d)
                                 if summary:
-                                    changes.append("【%s】服务器资源热更（本机更新前，%s→%s）：%s"
-                                                   % (REGION_NAMES[region], (old_etag or "?")[:8], etag2[:8], summary))
+                                    cver = pending["launcher"].get(region) or self.state["launcher"].get(region) or "?"
+                                    orev, nrev = d.get("res_rev", (0, 0))
+                                    changes.append("【%s】服务器资源热更（本机更新前）：%s.%s → %s.%s\n%s"
+                                                   % (REGION_NAMES[region], cver, orev, cver, nrev, summary))
                             pending["nova_etag"][region] = etag2
                             pending["nova_snap"][region] = plaintext
+                            pending["nova_rev"][region] = new_mani.res_revision()
                 except Exception as exc:
                     logger.warning("星塔旅人 %s Nova 资源接口失败：%s", region, exc)
         message = ("" if not changes else
@@ -286,6 +294,7 @@ class StellaMonitor(Star):
         self.state["launcher"].update(pending["launcher"])
         self.state["news"].update(pending["news"])
         self.state.setdefault("nova_etag", {}).update(pending["nova_etag"])
+        self.state.setdefault("nova_rev", {}).update(pending.get("nova_rev", {}))
         for region, plaintext in pending["nova_snap"].items():
             (self.data_dir / ("nova_%s.pb" % region)).write_bytes(plaintext)
         self._save_state()
