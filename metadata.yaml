@@ -1,7 +1,7 @@
 name: astrbot_plugin_stella_monitor
 display_name: 星塔旅人更新监控
-desc: 监控《星塔旅人》各区服官方公告和启动器客户端版本，并通过 AstrBot 会话推送。
-version: 0.1.1
+desc: 监控《星塔旅人》各区服官方公告、启动器客户端版本，以及国服 Nova 远端资源热更（在本机客户端更新前侦测），通过 AstrBot 会话推送。
+version: 0.3.0
 author: Alivender
 repo: https://github.com/Alivender/astrbot_plugin_stella_monitor
 support_platforms:
@@ -26,3 +26,7 @@ conf_schema:
     type: int
     default: 10
     description: 每个区服读取的最新公告数量
+  nova_meta_key:
+    type: string
+    default: ""
+    description: 国服 Nova 远端资源清单(win.html)的 AES 解密 key（16 字符，从客户端 ClientConfig 提取）。留空则 Nova 线仅做 ETag 变化检测、不解密明细。也可改用环境变量 STELLA_NOVA_META_KEY。

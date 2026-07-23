@@ -2,13 +2,19 @@
 """AstrBot plugin for Stella Sora announcements and launcher versions."""
 
 import asyncio
-import hashlib
 import json
+import os
 import re
+import sys
 import time
 import urllib.request
 from datetime import datetime
 from pathlib import Path
+
+# 同目录模块（与主项目 ssmon 同源）。注入 sys.path 以兼容 AstrBot 的加载方式。
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import nova            # noqa: E402  Nova 远端热更清单解密 + diff
+import launcher_api    # noqa: E402  四区独立配置的启动器版本查询
 
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
@@ -17,12 +23,6 @@ from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 
 
 REGION_NAMES = {"cn": "国服", "global": "国际服", "jp": "日服", "tw": "台服"}
-REGION_TAGS = {
-    "cn": "StellaSora_CN",
-    "global": "StellaSora_EN",
-    "jp": "StellaSora_JP",
-    "tw": "StellaSora_TW",
-}
 NEWS_BASE = {
     "cn": "https://stellasora.yostar.cn",
     "global": "https://stellasora.global",
@@ -33,37 +33,15 @@ UPDATE_HINT = re.compile(
     r"维护更新|更新说明|版本更新|停机维护|メンテナンス|アップデート|update|maintenance|patch|version",
     re.I,
 )
-API_BASE = "https://launcher-api.yostar.net"
-SALT = "872550AD59A235662C5B7D5F88CEBE4B"
-LAUNCHER_VERSION = "1.3.0"
-
-
 def _get_json(url, headers=None, timeout=20):
     req = urllib.request.Request(url, headers=headers or {})
     with urllib.request.urlopen(req, timeout=timeout) as response:
         return json.loads(response.read().decode("utf-8", "replace"))
 
 
-def _auth_header(game_tag):
-    head = {"game_tag": game_tag, "time": int(time.time()), "version": LAUNCHER_VERSION}
-    raw = json.dumps(head, separators=(",", ":"), ensure_ascii=False)
-    sign = hashlib.md5((raw + SALT).encode("utf-8")).hexdigest()
-    return json.dumps({"head": head, "sign": sign}, separators=(",", ":"), ensure_ascii=False)
-
-
 def fetch_launcher(region):
-    tag = REGION_TAGS[region]
-    data = _get_json(
-        API_BASE + "/api/launcher/game/config",
-        {
-            "User-Agent": "BestHTTP",
-            "Content-Type": "application/json;charset=UTF-8",
-            "Authorization": _auth_header(tag),
-        },
-    )
-    if data.get("code") != 200:
-        raise RuntimeError("code=%s msg=%s" % (data.get("code"), data.get("msg")))
-    return data.get("data") or {}
+    """查某区服最新客户端版本。四区 API 基址/salt/启动器版本各不同，见 launcher_api.py。"""
+    return launcher_api.game_config(region)
 
 
 def fetch_news(region, size):
@@ -72,7 +50,7 @@ def fetch_news(region, size):
     return ((data.get("data") or {}).get("rows") or [])
 
 
-@register("astrbot_plugin_stella_monitor", "Alivender", "星塔旅人各区服更新监控", "0.1.1")
+@register("astrbot_plugin_stella_monitor", "Alivender", "星塔旅人各区服更新监控（含 Nova 远端热更预更新侦测）", "0.3.0")
 class StellaMonitor(Star):
     def __init__(self, context: Context, config: dict | None = None):
         super().__init__(context)
@@ -85,6 +63,10 @@ class StellaMonitor(Star):
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.state_path = self.data_dir / "state.json"
         self.state = self._load_state()
+        # Nova 解密 key 优先级：AstrBot 配置 > 运行时命令(state) > 环境变量/本地文件(nova.py)。留空则降级为纯 ETag 检测。
+        nova_key = (self.config.get("nova_meta_key") or self.state.get("nova_key") or "").strip()
+        if nova_key:
+            nova.set_meta_key("cn", nova_key)
         self._lock = asyncio.Lock()
         self._task = asyncio.create_task(self._monitor_loop())
 
@@ -92,7 +74,7 @@ class StellaMonitor(Star):
         try:
             return json.loads(self.state_path.read_text(encoding="utf-8"))
         except (FileNotFoundError, json.JSONDecodeError):
-            return {"bound_umos": [], "launcher": {}, "news": {}}
+            return {"bound_umos": [], "launcher": {}, "news": {}, "nova_etag": {}}
 
     def _save_state(self):
         self.state_path.write_text(json.dumps(self.state, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -123,47 +105,98 @@ class StellaMonitor(Star):
     async def stella_status(self, event: AstrMessageEvent):
         bound = "是" if self._origin(event) in self.state["bound_umos"] else "否"
         versions = ["%s=%s" % (REGION_NAMES.get(r, r), self.state["launcher"].get(r, "未记录")) for r in self.regions]
-        yield event.plain_result("星塔旅人监控\n当前会话已绑定：%s\n版本基线：%s" % (bound, "，".join(versions)))
+        nova_regions = [REGION_NAMES.get(r, r) for r in self.regions
+                        if nova.REGION_NOVA.get(r) and (self.state.get("nova_etag") or {}).get(r)]
+        nova_line = ("\n远端热更基线：%s" % "、".join(nova_regions)) if nova_regions else ""
+        nova_key = "已配置" if nova.has_key("cn") else "未配置（仅 ETag 检测，/stella_novakey 设置）"
+        yield event.plain_result("星塔旅人监控\n当前会话已绑定：%s\n版本基线：%s%s\nNova 解密 key：%s"
+                                 % (bound, "，".join(versions), nova_line, nova_key))
 
     @filter.command("stella_check")
     async def stella_check(self, event: AstrMessageEvent):
-        result = await self._check_once(update_baseline=True)
-        yield event.plain_result(result or "检查完成：已更新基线，暂未发现新的版本或更新公告。")
+        # 只读查询：不推进基线（否则会"偷走"定时循环给绑定会话的推送）。
+        async with self._lock:
+            result, _pending = await self._scan()
+        yield event.plain_result(result or "检查完成：暂未发现新的版本、公告或服务器热更。")
+
+    @filter.command("stella_novakey")
+    async def stella_novakey(self, event: AstrMessageEvent):
+        """设置国服 Nova 远端清单解密 key（16 字符）。建议私聊 bot 使用。无参数则查看当前状态。"""
+        # message_str 在不同 AstrBot 版本里可能含/不含命令前缀，都兼容。
+        text = (event.message_str or "").strip()
+        for pre in ("/stella_novakey", "stella_novakey"):
+            if text.startswith(pre):
+                text = text[len(pre):].strip()
+                break
+        arg = text
+        if not arg:
+            status = "已配置" if nova.has_key("cn") else "未配置"
+            yield event.plain_result("Nova 解密 key 当前：%s。\n用法：/stella_novakey <16字符key> 设置（设置后可解密远端清单、列出具体变更包）。" % status)
+            return
+        if len(arg) != 16:
+            yield event.plain_result("key 应为 16 字符（AES-128），当前 %d 字符，请检查。" % len(arg))
+            return
+        nova.set_meta_key("cn", arg)
+        self.state["nova_key"] = arg
+        self._save_state()
+        yield event.plain_result("已设置 Nova 解密 key，下次检测即可解密远端清单并列出变更明细。")
 
     async def _monitor_loop(self):
-        """AstrBot 4.26.x 没有 scheduled_task 装饰器，使用插件后台任务兼容运行。"""
+        """AstrBot 4.26.x 没有 scheduled_task 装饰器，使用插件后台任务兼容运行。
+
+        检测与提交分离：先 _scan()（只读，不动基线），只有在【推送成功】或【无订阅者】时才 _commit()
+        推进基线。若本轮推送全部失败，基线不前移，下一轮会用累积增量重试——避免漏报。
+        """
         try:
             while True:
                 await asyncio.sleep(self.interval_minutes * 60)
                 async with self._lock:
-                    result = await self._check_once(update_baseline=True)
-                if not result:
-                    continue
-                for origin in list(self.state["bound_umos"]):
-                    try:
-                        await self.context.send_message(origin, MessageChain().message(result))
-                    except Exception as exc:
-                        logger.warning("星塔旅人推送失败 %s: %s", origin, exc)
+                    message, pending = await self._scan()
+                    if not message:
+                        # 无可播报变更：静默推进基线（含首次记录），下轮才不会重算历史。
+                        self._commit(pending)
+                        continue
+                    bound = list(self.state["bound_umos"])
+                    delivered = False
+                    for origin in bound:
+                        try:
+                            await self.context.send_message(origin, MessageChain().message(message))
+                            delivered = True
+                        except Exception as exc:
+                            logger.warning("星塔旅人推送失败 %s: %s", origin, exc)
+                    if delivered or not bound:
+                        self._commit(pending)
+                    else:
+                        logger.warning("星塔旅人：本轮推送全部失败，基线不前移，下轮以累积增量重试。")
         except asyncio.CancelledError:
             return
 
-    async def _check_once(self, update_baseline):
+    async def _scan(self):
+        """检测一轮，**只读**——不写基线、不落盘快照。返回 (播报消息, pending 待提交更新)。
+
+        基线的推进由调用方在合适时机（推送成功后）用 _commit(pending) 完成。这样：
+          - 手动 /stella_check 只 _scan 不 _commit → 不会"偷走"定时循环给绑定会话的推送；
+          - 定时循环推送成功才 _commit → 发送失败不丢通知，下轮累积重试。
+        """
         changes = []
-        # 空状态代表首次检查。首次只记录当前版本/公告，不能把历史内容当成新更新。
+        pending = {"launcher": {}, "news": {}, "nova_etag": {}, "nova_snap": {}}
+        # 空状态代表首次检查。首次只记录当前状态，不把历史内容当成新更新。
         has_baseline = bool(self.state.get("launcher") or self.state.get("news"))
         for region in self.regions:
             if region not in REGION_NAMES:
                 continue
+            # L 线：客户端版本
             try:
                 launcher = await asyncio.to_thread(fetch_launcher, region)
                 version = launcher.get("game_latest_version")
                 old = self.state["launcher"].get(region)
                 if version and old and version != old:
                     changes.append("【%s】客户端版本：%s → %s" % (REGION_NAMES[region], old, version))
-                if version and update_baseline:
-                    self.state["launcher"][region] = version
+                if version:
+                    pending["launcher"][region] = version
             except Exception as exc:
                 logger.warning("星塔旅人 %s 启动器接口失败：%s", region, exc)
+            # B 线：公告
             try:
                 rows = await asyncio.to_thread(fetch_news, region, self.news_size)
                 for row in rows:
@@ -171,18 +204,52 @@ class StellaMonitor(Star):
                     if not title or not UPDATE_HINT.search(title):
                         continue
                     key = "%s:%s" % (region, row.get("id") or title)
-                    if key not in self.state["news"]:
+                    if key not in self.state["news"] and key not in pending["news"]:
                         if has_baseline:
                             changes.append("【%s】%s%s" % (REGION_NAMES[region], title, ("\n" + row["link"]) if row.get("link") else ""))
-                        if update_baseline:
-                            self.state["news"][key] = row.get("publishTime") or int(time.time() * 1000)
+                        pending["news"][key] = row.get("publishTime") or int(time.time() * 1000)
             except Exception as exc:
                 logger.warning("星塔旅人 %s 公告接口失败：%s", region, exc)
-        if update_baseline:
-            self._save_state()
-        if not changes:
-            return ""
-        return "【星塔旅人更新提醒】\n" + "\n\n".join(changes[:12]) + "\n\n检测时间：" + datetime.now().strftime("%Y-%m-%d %H:%M")
+            # C 线：Nova 远端资源热更（本机客户端更新之前侦测）。目前仅 cn 已确认解密。
+            if nova.REGION_NOVA.get(region):
+                try:
+                    head = await asyncio.to_thread(nova.head_manifest, region)
+                    etag = head.get("etag")
+                    old_etag = (self.state.get("nova_etag") or {}).get(region)
+                    if not nova.has_key(region):
+                        # 未配置解密 key：纯 ETag 检测（能报"变了"，列不出明细）。
+                        if etag and etag != old_etag:
+                            if old_etag:
+                                changes.append("【%s】服务器资源清单有变化（%s→%s，未配 Nova 解密 key，无法列明细）"
+                                               % (REGION_NAMES[region], old_etag[:8], etag[:8]))
+                            pending["nova_etag"][region] = etag
+                    else:
+                        snap = self.data_dir / ("nova_%s.pb" % region)
+                        if etag and (etag != old_etag or not snap.exists()):
+                            new_mani, plaintext, etag2 = await asyncio.to_thread(nova.get_manifest, region)
+                            if snap.exists():
+                                d = nova.diff_manifests(nova.parse_manifest(snap.read_bytes()), new_mani)
+                                summary = nova.summarize(d)
+                                if summary:
+                                    changes.append("【%s】服务器资源热更（本机更新前，%s→%s）：%s"
+                                                   % (REGION_NAMES[region], (old_etag or "?")[:8], etag2[:8], summary))
+                            pending["nova_etag"][region] = etag2
+                            pending["nova_snap"][region] = plaintext
+                except Exception as exc:
+                    logger.warning("星塔旅人 %s Nova 资源接口失败：%s", region, exc)
+        message = ("" if not changes else
+                   "【星塔旅人更新提醒】\n" + "\n\n".join(changes[:12])
+                   + "\n\n检测时间：" + datetime.now().strftime("%Y-%m-%d %H:%M"))
+        return message, pending
+
+    def _commit(self, pending):
+        """把 _scan 产出的 pending 更新写入基线（含 Nova 快照落盘）。"""
+        self.state["launcher"].update(pending["launcher"])
+        self.state["news"].update(pending["news"])
+        self.state.setdefault("nova_etag", {}).update(pending["nova_etag"])
+        for region, plaintext in pending["nova_snap"].items():
+            (self.data_dir / ("nova_%s.pb" % region)).write_bytes(plaintext)
+        self._save_state()
 
     async def terminate(self):
         self._task.cancel()
