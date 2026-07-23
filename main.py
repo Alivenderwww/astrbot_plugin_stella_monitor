@@ -50,7 +50,7 @@ def fetch_news(region, size):
     return ((data.get("data") or {}).get("rows") or [])
 
 
-@register("astrbot_plugin_stella_monitor", "Alivender", "星塔旅人各区服更新监控（含 Nova 远端热更预更新侦测）", "0.3.0")
+@register("astrbot_plugin_stella_monitor", "Alivender", "星塔旅人各区服更新监控（含 Nova 远端热更预更新侦测）", "0.4.0")
 class StellaMonitor(Star):
     def __init__(self, context: Context, config: dict | None = None):
         super().__init__(context)
@@ -67,6 +67,9 @@ class StellaMonitor(Star):
         nova_key = (self.config.get("nova_meta_key") or self.state.get("nova_key") or "").strip()
         if nova_key:
             nova.set_meta_key("cn", nova_key)
+        # 检测间隔：运行时命令 /stella_interval 设的值（state）覆盖配置默认。
+        if self.state.get("interval_minutes"):
+            self.interval_minutes = max(5, int(self.state["interval_minutes"]))
         self._lock = asyncio.Lock()
         self._task = asyncio.create_task(self._monitor_loop())
 
@@ -82,6 +85,15 @@ class StellaMonitor(Star):
     @staticmethod
     def _origin(event):
         return getattr(event, "unified_msg_origin", None)
+
+    @staticmethod
+    def _arg_after(event, cmd):
+        """取命令后的参数字符串，兼容 message_str 含/不含命令前缀的各 AstrBot 版本。"""
+        text = (getattr(event, "message_str", "") or "").strip()
+        for pre in ("/" + cmd, cmd):
+            if text.startswith(pre):
+                return text[len(pre):].strip()
+        return text
 
     @filter.command("stella_bind")
     async def stella_bind(self, event: AstrMessageEvent):
@@ -109,8 +121,8 @@ class StellaMonitor(Star):
                         if nova.REGION_NOVA.get(r) and (self.state.get("nova_etag") or {}).get(r)]
         nova_line = ("\n远端热更基线：%s" % "、".join(nova_regions)) if nova_regions else ""
         nova_key = "已配置" if nova.has_key("cn") else "未配置（仅 ETag 检测，/stella_novakey 设置）"
-        yield event.plain_result("星塔旅人监控\n当前会话已绑定：%s\n版本基线：%s%s\nNova 解密 key：%s"
-                                 % (bound, "，".join(versions), nova_line, nova_key))
+        yield event.plain_result("星塔旅人监控\n当前会话已绑定：%s\n检测间隔：%d 分钟\n版本基线：%s%s\nNova 解密 key：%s"
+                                 % (bound, self.interval_minutes, "，".join(versions), nova_line, nova_key))
 
     @filter.command("stella_check")
     async def stella_check(self, event: AstrMessageEvent):
@@ -122,13 +134,7 @@ class StellaMonitor(Star):
     @filter.command("stella_novakey")
     async def stella_novakey(self, event: AstrMessageEvent):
         """设置国服 Nova 远端清单解密 key（16 字符）。建议私聊 bot 使用。无参数则查看当前状态。"""
-        # message_str 在不同 AstrBot 版本里可能含/不含命令前缀，都兼容。
-        text = (event.message_str or "").strip()
-        for pre in ("/stella_novakey", "stella_novakey"):
-            if text.startswith(pre):
-                text = text[len(pre):].strip()
-                break
-        arg = text
+        arg = self._arg_after(event, "stella_novakey")
         if not arg:
             status = "已配置" if nova.has_key("cn") else "未配置"
             yield event.plain_result("Nova 解密 key 当前：%s。\n用法：/stella_novakey <16字符key> 设置（设置后可解密远端清单、列出具体变更包）。" % status)
@@ -141,6 +147,54 @@ class StellaMonitor(Star):
         self._save_state()
         yield event.plain_result("已设置 Nova 解密 key，下次检测即可解密远端清单并列出变更明细。")
 
+    @filter.command("stella_interval")
+    async def stella_interval(self, event: AstrMessageEvent):
+        """设置检测间隔（分钟，≥5）。无参数则查看当前值。运行时生效并持久化，覆盖面板配置默认值。"""
+        arg = self._arg_after(event, "stella_interval")
+        if not arg:
+            yield event.plain_result("当前检测间隔：%d 分钟。\n用法：/stella_interval <分钟数，≥5>（下一轮起生效；想立刻检测用 /stella_now）。"
+                                     % self.interval_minutes)
+            return
+        try:
+            n = int(arg)
+        except ValueError:
+            yield event.plain_result("请给一个整数分钟数（≥5），例如 /stella_interval 15。")
+            return
+        n = max(5, n)
+        self.interval_minutes = n
+        self.state["interval_minutes"] = n
+        self._save_state()
+        yield event.plain_result("已设置检测间隔为 %d 分钟（下一轮起生效）。" % n)
+
+    @filter.command("stella_now")
+    async def stella_now(self, event: AstrMessageEvent):
+        """立刻检测一次：扫描 → 推进基线 → 推送给绑定会话（不必等定时间隔）。"""
+        async with self._lock:
+            message, pending = await self._scan()
+            await self._dispatch(message, pending, exclude=self._origin(event))
+        yield event.plain_result(message or "已立即检测：暂无新的版本、公告或服务器热更。")
+
+    async def _dispatch(self, message, pending, exclude=None):
+        """把一轮检测结果推给绑定会话，推送成功（或无其他订阅者）才 _commit 推进基线。
+
+        exclude：跳过该会话（用于 /stella_now：发起者已在命令回复里看到结果，避免重复推送）。
+        """
+        if not message:
+            self._commit(pending)
+            return
+        targets = [o for o in self.state["bound_umos"] if o != exclude]
+        delivered = False
+        for origin in targets:
+            try:
+                await self.context.send_message(origin, MessageChain().message(message))
+                delivered = True
+            except Exception as exc:
+                logger.warning("星塔旅人推送失败 %s: %s", origin, exc)
+        if delivered or not targets:
+            self._commit(pending)
+        else:
+            logger.warning("星塔旅人：本轮推送全部失败，基线不前移，下轮以累积增量重试。")
+
     async def _monitor_loop(self):
         """AstrBot 4.26.x 没有 scheduled_task 装饰器，使用插件后台任务兼容运行。
 
@@ -152,22 +206,7 @@ class StellaMonitor(Star):
                 await asyncio.sleep(self.interval_minutes * 60)
                 async with self._lock:
                     message, pending = await self._scan()
-                    if not message:
-                        # 无可播报变更：静默推进基线（含首次记录），下轮才不会重算历史。
-                        self._commit(pending)
-                        continue
-                    bound = list(self.state["bound_umos"])
-                    delivered = False
-                    for origin in bound:
-                        try:
-                            await self.context.send_message(origin, MessageChain().message(message))
-                            delivered = True
-                        except Exception as exc:
-                            logger.warning("星塔旅人推送失败 %s: %s", origin, exc)
-                    if delivered or not bound:
-                        self._commit(pending)
-                    else:
-                        logger.warning("星塔旅人：本轮推送全部失败，基线不前移，下轮以累积增量重试。")
+                    await self._dispatch(message, pending)
         except asyncio.CancelledError:
             return
 

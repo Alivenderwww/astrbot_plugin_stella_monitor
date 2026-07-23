@@ -1,7 +1,7 @@
 name: astrbot_plugin_stella_monitor
 display_name: 星塔旅人更新监控
 desc: 监控《星塔旅人》各区服官方公告、启动器客户端版本，以及国服 Nova 远端资源热更（在本机客户端更新前侦测），通过 AstrBot 会话推送。
-version: 0.3.0
+version: 0.4.0
 author: Alivender
 repo: https://github.com/Alivenderwww/astrbot_plugin_stella_monitor
 support_platforms:
@@ -21,7 +21,7 @@ conf_schema:
   interval_minutes:
     type: int
     default: 30
-    description: 轮询间隔（分钟）
+    description: 检测间隔（分钟，≥5）。也可用命令 /stella_interval <分钟> 运行时修改（持久化，覆盖此默认值）。
   news_size:
     type: int
     default: 10
