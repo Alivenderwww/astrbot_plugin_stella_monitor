@@ -34,5 +34,11 @@
     "hint": "16 字符，留空则该服仅指纹变化检测、不解密明细。也可用 /stella_novakey jp <key>。",
     "type": "string",
     "default": ""
+  },
+  "nova_key_kr": {
+    "description": "韩服 Nova 清单 AES 解密 key。",
+    "hint": "16 字符，留空则该服仅指纹变化检测、不解密明细。也可用 /stella_novakey kr <key>。",
+    "type": "string",
+    "default": ""
   }
 }

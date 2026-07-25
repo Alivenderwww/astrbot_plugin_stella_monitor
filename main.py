@@ -12,6 +12,10 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# AstrBot 重载插件时只清 data.plugins.<插件>.* 命名空间的模块，不清顶层同名模块。
+# 不主动清除的话，插件重载后 import 会拿到【首次加载时缓存的旧版】nova/launcher_api（磁盘更新了也不生效）。
+for _m in ("nova", "launcher_api"):
+    sys.modules.pop(_m, None)
 import nova            # noqa: E402
 import launcher_api    # noqa: E402
 
@@ -21,15 +25,16 @@ from astrbot.api.star import Context, Star, register
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 
 
-REGIONS = ("cn", "tw", "global", "jp")
-REGION_NAMES = {"cn": "国服", "tw": "台服", "global": "国际服", "jp": "日服"}
-CODE2REGION = {"cn": "cn", "tw": "tw", "en": "global", "jp": "jp"}   # en 对内为 global
-NOVA_KEY_FIELD = {"cn": "nova_key_cn", "tw": "nova_key_tw", "global": "nova_key_en", "jp": "nova_key_jp"}   # 配置字段名（key 单一存储，WebUI/命令共用）
+REGIONS = ("cn", "tw", "global", "jp", "kr")
+REGION_NAMES = {"cn": "国服", "tw": "台服", "global": "国际服", "jp": "日服", "kr": "韩服"}
+CODE2REGION = {"cn": "cn", "tw": "tw", "en": "global", "jp": "jp", "kr": "kr"}   # en 对内为 global
+NOVA_KEY_FIELD = {"cn": "nova_key_cn", "tw": "nova_key_tw", "global": "nova_key_en", "jp": "nova_key_jp", "kr": "nova_key_kr"}   # 配置字段名（key 单一存储，WebUI/命令共用）
 NEWS_BASE = {
     "cn": "https://stellasora.yostar.cn",
     "global": "https://stellasora.global",
     "jp": "https://stellasora.jp",
     "tw": "https://stellasora.stargazer-games.com",
+    "kr": "https://stellasora.kr",
 }
 UPDATE_HINT = re.compile(
     r"维护更新|更新说明|版本更新|停机维护|メンテナンス|アップデート|update|maintenance|patch|version",
@@ -64,10 +69,7 @@ class StellaMonitor(Star):
         self.state_path = self.data_dir / "state.json"
         self.state = self._load_state()
         self.interval_minutes = int(self.config["interval_minutes"])
-        for region, field in NOVA_KEY_FIELD.items():
-            k = (self.config.get(field) or "").strip()
-            if k:
-                nova.set_meta_key(region, k)
+        self._apply_nova_keys()
         self._lock = asyncio.Lock()
         self._task = asyncio.create_task(self._monitor_loop())
 
@@ -86,6 +88,13 @@ class StellaMonitor(Star):
     def _save_state(self):
         self.state_path.write_text(json.dumps(self.state, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    def _apply_nova_keys(self):
+        # 每次检测前重装：WebUI 填的 key 无需重载插件即在下次检测生效。
+        for region, field in NOVA_KEY_FIELD.items():
+            k = (self.config.get(field) or "").strip()
+            if k:
+                nova.set_meta_key(region, k)
+
     @staticmethod
     def _origin(event):
         return getattr(event, "unified_msg_origin", None)
@@ -100,12 +109,13 @@ class StellaMonitor(Star):
 
     def _parse_regions(self, arg, allow_star):
         a = (arg or "").strip().lower()
-        opts = "cn / tw / en / jp" + (" / *" if allow_star else "")
+        codes = " / ".join(CODE2REGION)   # cn / tw / en / jp / kr（从映射派生，加区服不会漏）
+        opts = codes + (" / *" if allow_star else "")
         if not a:
             return None, "请指定服务器：%s。" % opts
         if a == "*":
             if not allow_star:
-                return None, "该命令需指定单个服务器：cn / tw / en / jp。"
+                return None, "该命令需指定单个服务器：%s。" % codes
             return list(REGIONS), None
         if a in CODE2REGION:
             return [CODE2REGION[a]], None
@@ -140,7 +150,7 @@ class StellaMonitor(Star):
 
     @filter.command("stella_bind")
     async def stella_bind(self, event: AstrMessageEvent):
-        """绑定推送目标。用法：/stella_bind <cn|tw|en|jp|*>。"""
+        """绑定推送目标。用法：/stella_bind <cn|tw|en|jp|kr|*>。"""
         origin = self._origin(event)
         if not origin:
             yield event.plain_result("无法识别当前会话来源。")
@@ -157,7 +167,7 @@ class StellaMonitor(Star):
 
     @filter.command("stella_unbind")
     async def stella_unbind(self, event: AstrMessageEvent):
-        """取消绑定。用法：/stella_unbind <cn|tw|en|jp|*>。"""
+        """取消绑定。用法：/stella_unbind <cn|tw|en|jp|kr|*>。"""
         origin = self._origin(event)
         regions, err = self._parse_regions(self._arg_after(event, "stella_unbind"), allow_star=True)
         if err:
@@ -177,7 +187,7 @@ class StellaMonitor(Star):
 
     @filter.command("stella_check")
     async def stella_check(self, event: AstrMessageEvent):
-        """立刻检测一次并推进基线。用法：/stella_check <cn|tw|en|jp|*>。"""
+        """立刻检测一次并推进基线。用法：/stella_check <cn|tw|en|jp|kr|*>。"""
         regions, err = self._parse_regions(self._arg_after(event, "stella_check"), allow_star=True)
         if err:
             yield event.plain_result(err)
@@ -211,10 +221,10 @@ class StellaMonitor(Star):
 
     @filter.command("stella_novakey")
     async def stella_novakey(self, event: AstrMessageEvent):
-        """设置某服 Nova 清单解密 key。用法：/stella_novakey <cn|tw|en|jp> <16字符key>。建议私聊。"""
+        """设置某服 Nova 清单解密 key。用法：/stella_novakey <cn|tw|en|jp|kr> <16字符key>。建议私聊。"""
         parts = self._arg_after(event, "stella_novakey").split()
         if len(parts) != 2:
-            yield event.plain_result("用法：/stella_novakey <cn|tw|en|jp> <16字符key>。")
+            yield event.plain_result("用法：/stella_novakey <cn|tw|en|jp|kr> <16字符key>。")
             return
         regions, err = self._parse_regions(parts[0], allow_star=False)
         if err:
@@ -322,14 +332,17 @@ class StellaMonitor(Star):
                     etag = head.get("fingerprint")
                     old_etag = self.state["nova_etag"].get(region)
                     if not nova.has_key(region):
+                        snap["nova_note"] = "未配 key（仅指纹检测）"
                         if etag and etag != old_etag:
                             if old_etag:
                                 changes.append("服务器资源清单有变化（%s→%s，未配 Nova key，无法列明细）"
                                                % (old_etag[:8], etag[:8]))
                             pending["nova_etag"][region] = etag
+                    elif not etag:
+                        snap["nova_note"] = "head 无指纹（crc64/etag 均空，len=%s）" % head.get("length")
                     else:
                         snap_pb = self.data_dir / ("nova_%s.pb" % region)
-                        if etag and (etag != old_etag or not snap_pb.exists()):
+                        if etag != old_etag or not snap_pb.exists():
                             new_mani, plaintext, etag2 = await asyncio.to_thread(nova.get_manifest, region)
                             new_rev = new_mani.res_revision()
                             if snap_pb.exists():
@@ -343,7 +356,11 @@ class StellaMonitor(Star):
                             pending["nova_etag"][region] = etag2
                             pending["nova_snap"][region] = plaintext
                             pending["nova_rev"][region] = new_rev
+                            snap["nova_note"] = "解密OK rev=%s" % new_rev
+                        else:
+                            snap["nova_note"] = "指纹未变，用基线 rev"
                 except Exception as exc:
+                    snap["nova_note"] = "err: %s: %s" % (type(exc).__name__, exc)
                     logger.warning("星塔旅人 %s Nova 资源接口失败：%s", region, exc)
             snapshot[region] = snap
             if changes:

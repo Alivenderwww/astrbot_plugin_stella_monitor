@@ -15,8 +15,11 @@
    国际服  api-launcher-en.yo-star.com                1.6.0       DE7108E9B2842FD460F4777702727869  StellaSora_EN
    日服    api-launcher-jp.yo-star.com                1.6.0       DE7108E9B2842FD460F4777702727869  StellaSora_JP
    台服    api-launcher-tw.stargazer-games.com        1.6.0       DE7108E9B2842FD460F4777702727869  StellaSora_TW
+   韩服    api-launcher-kr.yo-star.com                1.6.0*      DE7108E9B2842FD460F4777702727869  StellaSora_KR
 
-   （海外三区共用一套 yo-star salt；国服单独一套 yostar.net。）
+   （海外四区共用一套 yo-star salt；国服单独一套 yostar.net。base/salt/tag 均一手扒自各区
+    <区>_Gamelauncher/resources/app.asar 的 getAuthHeader 调用处。
+    *韩服 version 为海外占位：其 app.asar 未干净暴露启动器 app 版本，而服务器不校验 version，用海外值。）
 
 ★ 关于 version 字段：实测服务器**只校验 sign（从 head 自算，自洽）+ salt，不校验 version 的具体值**
    （国服用 `9.9.9` / `banana` 均返回 200，只有空串失败）。故这里的版本号只是取自各区启动器的占位值，
@@ -57,6 +60,12 @@ REGION_API = {
         'salt': 'DE7108E9B2842FD460F4777702727869',
         'version': '1.6.0',
         'tag': 'StellaSora_TW',
+    },
+    'kr': {
+        'base': 'https://api-launcher-kr.yo-star.com',
+        'salt': 'DE7108E9B2842FD460F4777702727869',
+        'version': '1.6.0',   # 海外占位（version 不被服务器校验）；base/salt/tag 一手扒自 KR app.asar
+        'tag': 'StellaSora_KR',
     },
 }
 

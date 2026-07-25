@@ -34,6 +34,7 @@ REGION_NOVA = {
     'global': {'base': 'https://nova-static.stellasora.global', 'manifest': '/meta/win.html', 'key': None},
     'tw': {'base': 'https://nova-static.stargazer-games.com', 'manifest': '/meta/win.html', 'key': None},
     'jp': {'base': 'https://nova-static.stellasora.jp', 'manifest': '/meta/win.html', 'key': None},
+    'kr': {'base': 'https://nova-static.stellasora.kr', 'manifest': '/meta/win.html', 'key': None},
 }
 
 
@@ -356,7 +357,7 @@ def _manifest_url(region_or_url):
         return region_or_url
     cfg = REGION_NOVA.get(region_or_url)
     if not cfg:
-        raise ValueError('未配置区服 nova 资源根：%s（目前仅 cn 已确认）' % region_or_url)
+        raise ValueError('未配置区服 nova 资源根：%s（已支持 cn/tw/global/jp/kr）' % region_or_url)
     return cfg['base'] + cfg['manifest']
 
 
