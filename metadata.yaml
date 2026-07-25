@@ -1,6 +1,6 @@
 name: astrbot_plugin_stella_monitor
 display_name: 星塔旅人更新监控
-desc: 监控《星塔旅人》四区服官方公告、启动器客户端版本，以及国服 Nova 远端资源热更（在本机客户端更新前侦测），按服绑定推送到 AstrBot 会话。
+desc: 监控《星塔旅人》四区服官方公告、启动器客户端版本，以及各服 Nova 远端资源热更（在本机客户端更新前侦测），按服绑定推送到 AstrBot 会话。
 version: 0.6.0
 author: Alivender
 repo: https://github.com/Alivenderwww/astrbot_plugin_stella_monitor
@@ -9,28 +9,3 @@ support_platforms:
   - qq
   - all
 astrbot_version: ">=4.0.0"
-conf_schema:
-  interval_minutes:
-    type: int
-    default: 30
-    description: 检测间隔（分钟，≥5）。仅作首次启动的初始值；运行时改用命令 /stella_interval <分钟>。
-  news_size:
-    type: int
-    default: 10
-    description: 每个区服读取的最新公告数量
-  nova_key_cn:
-    type: string
-    default: ""
-    description: 国服 Nova 清单 AES 解密 key（16 字符）。留空则该服仅 ETag 变化检测、不解密明细。也可用命令 /stella_novakey cn <key> 设置（与此同一存储）。
-  nova_key_tw:
-    type: string
-    default: ""
-    description: 台服 Nova 清单 AES 解密 key（16 字符）。留空则该服仅 ETag 变化检测。也可用 /stella_novakey tw <key>。
-  nova_key_en:
-    type: string
-    default: ""
-    description: 国际服 Nova 清单 AES 解密 key（16 字符）。留空则该服仅 ETag 变化检测。也可用 /stella_novakey en <key>。
-  nova_key_jp:
-    type: string
-    default: ""
-    description: 日服 Nova 清单 AES 解密 key（16 字符）。留空则该服仅指纹变化检测。也可用 /stella_novakey jp <key>。
