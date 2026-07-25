@@ -28,34 +28,12 @@ import os
 import re
 import urllib.request
 
-# serverMetaKey：客户端烘焙的静态解密常量（从 data.unity3d 的 ClientConfig 提取）。
-# 不硬编码进仓库——公开推送安全。按序从外部读取：
-#   1) 环境变量 STELLA_NOVA_META_KEY
-#   2) 同目录 nova_key.local（应在 .gitignore 里）
-#   3) 运行时 set_meta_key() 注入（插件从 AstrBot 配置传入）
-# 未提供则 nova 线降级为"仅 ETag 检测、不解密明细"。
-def _resolve_meta_key():
-    v = os.environ.get('STELLA_NOVA_META_KEY')
-    if v:
-        return v.encode('utf-8')
-    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'nova_key.local')
-    if os.path.isfile(p):
-        data = io.open(p, 'rb').read().strip()
-        if data:
-            return data
-    return None
-
-
-_META_KEY_CN = _resolve_meta_key()
-
-# 各区服的 Nova 静态资源根 + meta 清单路径 + 解密 key。
-# CN 资源根/清单路径已实测确认（这两项非机密）；key 见上从外部读取。
-# global/jp/tw 的 serverURL 与 serverMetaKey 在各自客户端的 ClientConfig 里，待各区提取后补。
+# key 只经 set_meta_key() 注入（插件配置字段 / /stella_novakey → 持久化）。
 REGION_NOVA = {
-    'cn': {'base': 'https://nova-static.yostar.cn', 'manifest': '/meta/win.html', 'key': _META_KEY_CN},
-    'global': None,
-    'jp': None,
-    'tw': None,
+    'cn': {'base': 'https://nova-static.yostar.cn', 'manifest': '/meta/win.html', 'key': None},
+    'global': {'base': 'https://nova-static.stellasora.global', 'manifest': '/meta/win.html', 'key': None},
+    'tw': {'base': 'https://nova-static.stargazer-games.com', 'manifest': '/meta/win.html', 'key': None},
+    'jp': {'base': 'https://nova-static.stellasora.jp', 'manifest': '/meta/win.html', 'key': None},
 }
 
 
@@ -217,7 +195,7 @@ class _PurePyAES:
 def decrypt_meta(blob, key):
     """把 win.html/serverlist.html 密文解成明文字节（去 PKCS7）。key 为 None 抛错。"""
     if not key:
-        raise ValueError('未配置 nova meta key（见 README「C 线」：设 STELLA_NOVA_META_KEY 或 nova_key.local）')
+        raise ValueError('未配置 nova meta key（用 /stella_novakey <服> <16字符key> 设置）')
     if len(blob) < 32 or (len(blob) - 16) % 16 != 0:
         raise ValueError('meta 密文长度异常：%d' % len(blob))
     iv, ct = blob[:16], blob[16:]
@@ -335,30 +313,42 @@ def _req(url):
     return urllib.request.Request(url, headers={'User-Agent': 'BestHTTP'})
 
 
+def _fingerprint(h):
+    # 内容变化信号，跨 CDN 且 ranged/full 一致：优先 crc64（OSS 全响应都带）；再 ETag/MD5/Last-Modified 兜底。
+    return (h.get('x-oss-hash-crc64ecma')
+            or (h.get('ETag') or '').strip('"')
+            or h.get('Content-MD5')
+            or h.get('Last-Modified') or '')
+
+
 def head_manifest(region_or_url, timeout=20):
-    """HEAD win.html，返回轻量指纹 dict（etag=内容 MD5、last_modified、length、crc64）。"""
+    """轻量取内容指纹：用 Range: bytes=0-0 的 GET（只下 1 字节 + 响应头）。
+    比 HEAD 通用——JP 走 Cloudflare 拦 HEAD，但接受 ranged GET。"""
     url = _manifest_url(region_or_url)
-    req = urllib.request.Request(url, headers={'User-Agent': 'BestHTTP'}, method='HEAD')
+    req = urllib.request.Request(url, headers={'User-Agent': 'BestHTTP', 'Range': 'bytes=0-0'})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         h = r.headers
+        r.read()
+        cr = h.get('Content-Range') or ''
+        total = _int(cr.split('/')[-1]) if '/' in cr else _int(h.get('Content-Length'))
         return {
             'url': url,
-            'etag': (h.get('ETag') or '').strip('"'),
+            'fingerprint': _fingerprint(h),
             'last_modified': h.get('Last-Modified'),
-            'length': _int(h.get('Content-Length')),
+            'length': total,
             'crc64': h.get('x-oss-hash-crc64ecma'),
         }
 
 
 def get_manifest(region_or_url, timeout=60):
-    """GET + 解密 + 解析 win.html，返回 (NovaManifest, 明文字节, etag)。"""
+    """GET + 解密 + 解析 win.html，返回 (NovaManifest, 明文字节, fingerprint)。"""
     url = _manifest_url(region_or_url)
     key = _key_for(region_or_url)
     with urllib.request.urlopen(_req(url), timeout=timeout) as r:
         blob = r.read()
-        etag = (r.headers.get('ETag') or '').strip('"')
+        fp = _fingerprint(r.headers)
     plaintext = decrypt_meta(blob, key)
-    return parse_manifest(plaintext), plaintext, etag
+    return parse_manifest(plaintext), plaintext, fp
 
 
 def _manifest_url(region_or_url):
@@ -372,7 +362,7 @@ def _manifest_url(region_or_url):
 
 def _key_for(region_or_url):
     cfg = REGION_NOVA.get(region_or_url)
-    return cfg['key'] if cfg else _META_KEY_CN
+    return cfg['key'] if cfg else None
 
 
 # ───────────────────────── diff：相邻两份 win.html 快照 ─────────────────────────
