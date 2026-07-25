@@ -63,10 +63,7 @@ class StellaMonitor(Star):
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.state_path = self.data_dir / "state.json"
         self.state = self._load_state()
-        if "interval_minutes" not in self.state:
-            self.state["interval_minutes"] = int(self.config["interval_minutes"])
-            self._save_state()
-        self.interval_minutes = int(self.state["interval_minutes"])
+        self.interval_minutes = int(self.config["interval_minutes"])
         for region, field in NOVA_KEY_FIELD.items():
             k = (self.config.get(field) or "").strip()
             if k:
@@ -208,8 +205,8 @@ class StellaMonitor(Star):
             yield event.plain_result("检测间隔不能小于 5 分钟。")
             return
         self.interval_minutes = n
-        self.state["interval_minutes"] = n
-        self._save_state()
+        self.config["interval_minutes"] = n
+        self.config.save_config()
         yield event.plain_result("已设置检测间隔为 %d 分钟（下一轮起生效）。" % n)
 
     @filter.command("stella_novakey")
