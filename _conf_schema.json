@@ -1,31 +1,37 @@
 {
   "interval_minutes": {
-    "description": "检测间隔（分钟，≥5）。仅作首次启动初始值；运行时用 /stella_interval 改。",
+    "description": "检测间隔 分钟",
+    "hint": "≥5。仅作首次启动初始值；运行时用 /stella_interval 改。",
     "type": "int",
     "default": 30
   },
   "news_size": {
-    "description": "每个区服读取的最新公告数量",
+    "description": "公告数量",
+    "hint": "每个区服读取的最新公告数量",
     "type": "int",
     "default": 10
   },
   "nova_key_cn": {
-    "description": "国服 Nova 清单 AES 解密 key（16 字符）。留空则该服仅指纹变化检测、不解密明细。也可用 /stella_novakey cn <key>。",
+    "description": "国服 Nova 清单 AES 解密 key。",
+    "hint": "16 字符，留空则该服仅指纹变化检测、不解密明细。也可用 /stella_novakey cn <key>。",
     "type": "string",
     "default": ""
   },
   "nova_key_tw": {
-    "description": "台服 Nova 清单 AES 解密 key（16 字符）。留空则该服仅指纹变化检测。也可用 /stella_novakey tw <key>。",
+    "description": "台服 Nova 清单 AES 解密 key。",
+    "hint": "16 字符，留空则该服仅指纹变化检测、不解密明细。也可用 /stella_novakey tw <key>。",
     "type": "string",
     "default": ""
   },
   "nova_key_en": {
-    "description": "国际服 Nova 清单 AES 解密 key（16 字符）。留空则该服仅指纹变化检测。也可用 /stella_novakey en <key>。",
+    "description": "国际服 Nova 清单 AES 解密 key。",
+    "hint": "16 字符，留空则该服仅指纹变化检测、不解密明细。也可用 /stella_novakey en <key>。",
     "type": "string",
     "default": ""
   },
   "nova_key_jp": {
-    "description": "日服 Nova 清单 AES 解密 key（16 字符）。留空则该服仅指纹变化检测。也可用 /stella_novakey jp <key>。",
+    "description": "日服 Nova 清单 AES 解密 key。",
+    "hint": "16 字符，留空则该服仅指纹变化检测、不解密明细。也可用 /stella_novakey jp <key>。",
     "type": "string",
     "default": ""
   }
